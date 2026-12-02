@@ -31,6 +31,7 @@ def make_vaspout(path: Path) -> Path:
                            chunks=(2, 5, 3), compression="gzip")
         dyn["forces"].attrs["unit"] = "eV/A"
         dyn["energies"] = np.array([[-1.0, np.nan, -3.0]])
+        dyn["energies"].attrs["missing"] = np.nan  # NaN must compare equal to itself
         f["results/alias"] = h5py.SoftLink("/intermediate/ion_dynamics/energies")
     return path
 
@@ -60,19 +61,82 @@ def test_strip_writes_clean_sibling(vaspout):
         assert np.array_equal(forces[()], g["intermediate/ion_dynamics/forces"][()])
         assert forces.attrs["unit"] == "eV/A"
         assert f.attrs["note"] == "root attribute"
+        assert np.isnan(f["intermediate/ion_dynamics/energies"].attrs["missing"])
         link = f.get("results/alias", getlink=True)
         assert isinstance(link, h5py.SoftLink)
         assert link.path == "/intermediate/ion_dynamics/energies"
 
 
-def test_plain_delete_leaves_bytes_and_is_detected(vaspout):
+def test_plain_delete_leaves_bytes_and_rewrite_removes_them(vaspout):
     """Why the tool rewrites: h5py `del` leaves the POTCAR bytes in the file."""
     with h5py.File(vaspout, "a") as f:
         del f["input/potcar/content"]
     assert sp.scan_raw_bytes(str(vaspout))
     assert sp.strip_file(str(vaspout), check=True).licensed == ["<unlinked file space>"]
     rep = sp.strip_file(str(vaspout))
-    assert rep.error and "h5repack" in rep.error
+    assert rep.error is None
+    assert sp.scan_raw_bytes(rep.output) == []
+
+
+def test_unlinked_compressed_data_removed(tmp_path):
+    """Compressed leftovers carry no plain-text markers; the rewrite still drops them."""
+    path = tmp_path / "vaspout.h5"
+    lines = np.array(FAKE_POTCAR.split(b"\n") * 50)
+    with h5py.File(path, "w") as f:  # as VASP: POTCAR first, results after it
+        ds = f.create_dataset("old", data=lines, chunks=(len(lines),), compression="gzip")
+        _, chunk = ds.id.read_direct_chunk((0,))
+        f["kept"] = np.arange(4)
+    with h5py.File(path, "a") as f:  # deleted later, in a new session
+        del f["old"]
+    assert chunk in path.read_bytes()
+    assert sp.scan_raw_bytes(str(path)) == []  # a byte scan cannot see it
+    assert sp.strip_file(str(path), check=True).licensed == []
+    rep = sp.strip_file(str(path))
+    assert rep.error is None and rep.licensed == []
+    assert chunk not in Path(rep.output).read_bytes()
+
+
+def test_default_mode_never_overwrites(vaspout):
+    other = vaspout.with_name("vaspout.stripped.h5")
+    other.write_bytes(b"another calculation")
+    rep = sp.strip_file(str(vaspout))
+    assert rep.error and "already exists" in rep.error
+    assert other.read_bytes() == b"another calculation"
+    assert not list(vaspout.parent.glob(".strip_potcar_*"))
+
+
+def test_hard_link_aliases_preserved(vaspout):
+    with h5py.File(vaspout, "a") as f:
+        f["results/forces_alias"] = f["intermediate/ion_dynamics/forces"]
+        f["input/potcar/content_alias"] = f["input/potcar/content"]
+        f["input/myself"] = f["input"]  # group linked into itself
+    rep = sp.strip_file(str(vaspout))
+    assert rep.error is None
+    assert sp.scan_raw_bytes(rep.output) == []
+    with h5py.File(rep.output) as f:
+        assert f["results/forces_alias"].id == f["intermediate/ion_dynamics/forces"].id
+        assert f["input/potcar/content_alias"].id == f["input/potcar/content"].id
+        assert f["input/potcar/content"][()].startswith(sp.PLACEHOLDER_HEAD)
+        assert f["input/myself"].id == f["input"].id
+
+
+def test_dataset_compared_in_slices(vaspout, monkeypatch):
+    monkeypatch.setattr(sp, "COMPARE_BYTES", 8)  # one 5x3 float row per slice
+    copy = vaspout.with_name("copy.h5")
+    copy.write_bytes(vaspout.read_bytes())
+    name = "intermediate/ion_dynamics/forces"
+    with h5py.File(vaspout) as a, h5py.File(copy, "a") as b:
+        assert sp._same_dataset(a[name], b[name])
+        b[name][6, 4, 2] += 1.0  # last slice only
+        assert not sp._same_dataset(a[name], b[name])
+
+
+def test_attribute_with_potcar_data(vaspout):
+    with h5py.File(vaspout, "a") as f:
+        f["original"].attrs["potcar"] = np.bytes_(FAKE_POTCAR)
+    assert sp.main(["--check", str(vaspout)]) == 1
+    rep = sp.strip_file(str(vaspout))
+    assert rep.error and "attributes" in rep.error
 
 
 def test_in_place_replaces_and_keeps_mode(vaspout):
@@ -82,8 +146,8 @@ def test_in_place_replaces_and_keeps_mode(vaspout):
     assert sp.scan_raw_bytes(str(vaspout)) == []
     assert stat.S_IMODE(os.stat(vaspout).st_mode) == 0o640
     assert not list(vaspout.parent.glob(".strip_potcar_*"))
-    assert sp.strip_file(str(vaspout)).licensed == []  # second run: clean, no output
-    assert not vaspout.with_name("vaspout.stripped.h5").exists()
+    rep = sp.strip_file(str(vaspout), in_place=True)  # second run: rewritten, still clean
+    assert rep.error is None and rep.licensed == []
 
 
 def test_in_place_refuses_hard_link_and_symlink(vaspout, tmp_path):

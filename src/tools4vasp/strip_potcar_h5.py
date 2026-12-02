@@ -18,15 +18,21 @@ What is kept
     ``ion_types`` and the ``ion_sha256`` POTCAR hashes: they identify the
     potentials but contain none of the data.
 
-Why the file is rewritten
-    Deleting an HDF5 object only unlinks it: its bytes stay in the file.
-    The tool copies every other object into a new file and then scans the
-    raw bytes of that file for POTCAR markers before it uses the result.
+Why every file is rewritten
+    Deleting an HDF5 object only unlinks it: its bytes stay in the file,
+    possibly compressed and so invisible to a byte scan. The tool therefore
+    always copies the reachable objects into a new file, also when it finds
+    no linked POTCAR data, compares the copy with the source object by
+    object, and scans its raw bytes for POTCAR markers before it uses it.
 
 Usage
     strip-potcar-h5 FILE [FILE ...]               # writes FILE stem + .stripped.h5
     strip-potcar-h5 --in-place FILE [FILE ...]    # replaces FILE
     strip-potcar-h5 --check FILE [FILE ...]       # report only, write nothing
+
+The default mode never replaces an existing file. ``--check`` sees linked
+POTCAR data and uncompressed leftovers, not compressed unlinked data: only
+the rewrite guarantees a clean file.
 
 Needs h5py: ``pip install tools4vasp[h5]``.
 
@@ -58,12 +64,14 @@ TITEL_RE = re.compile(rb"TITEL\s*=\s*([^\n]*)")
 PLACEHOLDER_HEAD = b"POTCAR data removed: VASP license, not redistributable."
 OUTPUT_SUFFIX = ".stripped.h5"
 SCAN_CHUNK = 16 * 1024 * 1024
+#: Bytes per slice when the copy is compared with the source.
+COMPARE_BYTES = 64 * 1024 * 1024
 
 
 @dataclass
 class Report:
     path: str
-    licensed: list[str] = field(default_factory=list)  # HDF5 paths with POTCAR data
+    licensed: list[str] = field(default_factory=list)  # where POTCAR data was found
     titles: list[str] = field(default_factory=list)
     output: str | None = None
     error: str | None = None
@@ -138,8 +146,15 @@ def _copy_attrs(src, dst) -> None:
         dst.attrs.create(key, src.attrs[key], dtype=src.attrs.get_id(key).dtype)
 
 
-def _copy_group(src: h5py.Group, dst: h5py.Group, licensed: set[str], text: bytes) -> None:
-    """Copy src into dst member by member, replacing licensed datasets."""
+def _copy_group(src: h5py.Group, dst: h5py.Group, licensed: set, text: bytes,
+                copied: dict) -> None:
+    """Copy src into dst member by member, replacing licensed datasets.
+
+    ``licensed`` holds the object IDs of the datasets to replace; ``copied``
+    maps each source object ID already copied to its path in dst, so a second
+    hard link to an object (or a group linked into itself) becomes a link to
+    the copy instead of a second copy.
+    """
     for name in src:
         link = src.get(name, getlink=True)
         if isinstance(link, h5py.SoftLink):
@@ -149,17 +164,43 @@ def _copy_group(src: h5py.Group, dst: h5py.Group, licensed: set[str], text: byte
             dst[name] = h5py.ExternalLink(link.filename, link.path)
             continue
         obj = src[name]
-        path = obj.name.lstrip("/")
+        if obj.id in copied:
+            dst[name] = dst.file[copied[obj.id]]
+            continue
         if isinstance(obj, h5py.Group):
             sub = dst.create_group(name)
+            copied[obj.id] = sub.name
             _copy_attrs(obj, sub)
-            _copy_group(obj, sub, licensed, text)
-        elif path in licensed:
+            _copy_group(obj, sub, licensed, text, copied)
+        elif obj.id in licensed:
             new = dst.create_dataset(name, data=np.bytes_(text))
             _copy_attrs(obj, new)
+            copied[obj.id] = new.name
         else:
             # H5Ocopy: keeps dtype, layout, chunking, filters and attributes.
             src.copy(obj, dst, name=name)
+            copied[obj.id] = dst[name].name
+
+
+def _same(a, b) -> bool:
+    """Bit-exact comparison of two values read from HDF5 (NaN equals NaN)."""
+    if isinstance(a, h5py.Empty) or isinstance(b, h5py.Empty):
+        return isinstance(a, h5py.Empty) and isinstance(b, h5py.Empty) and a.dtype == b.dtype
+    a, b = np.asarray(a), np.asarray(b)
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    if a.dtype.hasobject:  # variable-length strings: no NaN, compare by value
+        return bool(np.array_equal(a, b))
+    return a.tobytes() == b.tobytes()
+
+
+def _same_dataset(a: h5py.Dataset, b: h5py.Dataset) -> bool:
+    """Compare two datasets in slices of at most about COMPARE_BYTES."""
+    if a.shape is None or a.ndim == 0 or a.size == 0:
+        return _same(a[()], b[()])
+    row = max(1, a.dtype.itemsize * (a.size // a.shape[0]))
+    step = max(1, COMPARE_BYTES // row)
+    return all(_same(a[i:i + step], b[i:i + step]) for i in range(0, a.shape[0], step))
 
 
 def _verify(src_path: str, out_path: str, licensed: set[str]) -> None:
@@ -175,17 +216,34 @@ def _verify(src_path: str, out_path: str, licensed: set[str]) -> None:
             if type(oa) is not type(ob):
                 raise RuntimeError(f"{name}: object type changed")
             if sorted(oa.attrs) != sorted(ob.attrs) or not all(
-                    np.array_equal(oa.attrs[k], ob.attrs[k]) for k in oa.attrs):
+                    _same(oa.attrs[k], ob.attrs[k]) for k in oa.attrs):
                 raise RuntimeError(f"{name}: attributes changed")
             if isinstance(oa, h5py.Dataset) and name not in licensed:
                 if (oa.dtype != ob.dtype or oa.shape != ob.shape
                         or oa.chunks != ob.chunks or oa.compression != ob.compression):
                     raise RuntimeError(f"{name}: dtype or layout changed")
-                if not np.array_equal(oa[()], ob[()], equal_nan=oa.dtype.kind in "fc"):
+                if not _same_dataset(oa, ob):
                     raise RuntimeError(f"{name}: data changed")
     left = scan_raw_bytes(out_path)
     if left:
         raise RuntimeError(f"POTCAR markers still in the raw bytes: {left}")
+
+
+def _publish(tmp: str, target: str, replace: bool) -> None:
+    """Move tmp to target; without ``replace`` never overwrite an existing path."""
+    if replace:
+        os.replace(tmp, target)
+        return
+    try:
+        os.link(tmp, target)  # atomic, fails if target exists
+    except FileExistsError:
+        raise RuntimeError(f"{target} already exists; remove it first") from None
+    except OSError:  # file system without hard links
+        if os.path.lexists(target):
+            raise RuntimeError(f"{target} already exists; remove it first") from None
+        os.replace(tmp, target)
+        return
+    os.unlink(tmp)
 
 
 def strip_file(path: str, in_place: bool = False, check: bool = False) -> Report:
@@ -194,20 +252,13 @@ def strip_file(path: str, in_place: bool = False, check: bool = False) -> Report
         with h5py.File(path, "r") as f:
             datasets, attributes, rep.titles = find_licensed(f)
         rep.licensed = datasets + attributes
-        if attributes:
-            raise RuntimeError(f"POTCAR data in attributes, not handled: {attributes}")
-        if not datasets:
-            left = scan_raw_bytes(path)
-            if left:
-                # Data from an earlier, unlinked object: h5py cannot see it.
-                rep.licensed = ["<unlinked file space>"]
-                if not check:
-                    raise RuntimeError(
-                        f"POTCAR markers {left} sit in unreferenced file space; "
-                        "repack the file (h5repack) and run again")
-            return rep
+        if not rep.licensed and scan_raw_bytes(path):
+            # Data from an earlier, unlinked object: h5py cannot see it.
+            rep.licensed = ["<unlinked file space>"]
         if check:
             return rep
+        if attributes:
+            raise RuntimeError(f"POTCAR data in attributes, not handled: {attributes}")
         if in_place:
             if os.path.islink(path):
                 raise RuntimeError("is a symlink; run on the target file instead")
@@ -218,16 +269,19 @@ def strip_file(path: str, in_place: bool = False, check: bool = False) -> Report
             target = path
         else:
             target = (path[:-3] if path.endswith(".h5") else path) + OUTPUT_SUFFIX
+            if os.path.lexists(target):
+                raise RuntimeError(f"{target} already exists; remove it first")
         fd, tmp = tempfile.mkstemp(prefix=".strip_potcar_", suffix=".h5",
                                    dir=os.path.dirname(os.path.abspath(target)))
         os.close(fd)
         try:
             with h5py.File(path, "r") as src, h5py.File(tmp, "w") as dst:
                 _copy_attrs(src, dst)
-                _copy_group(src, dst, set(datasets), placeholder(rep.titles))
+                licensed_ids = {src[d].id for d in datasets}
+                _copy_group(src, dst, licensed_ids, placeholder(rep.titles), {src.id: "/"})
             _verify(path, tmp, set(datasets))
             shutil.copymode(path, tmp)
-            os.replace(tmp, target)
+            _publish(tmp, target, replace=in_place)
         except BaseException:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -250,13 +304,15 @@ def run(files: list[str], in_place: bool = False, check: bool = False) -> int:
         if rep.error:
             failed += 1
             print(f"FAILED  {path}: {rep.error}", file=sys.stderr)
-        elif not rep.licensed:
+        elif check and not rep.licensed:
             print(f"clean   {path}")
         elif check:
             found += 1
             print(f"POTCAR  {path}: {what} ({', '.join(rep.titles)})")
+        elif not rep.licensed:
+            print(f"copied  {path} -> {rep.output}: no POTCAR data found, rewritten anyway")
         else:
-            print(f"cleaned {path} -> {rep.output}: replaced {what}")
+            print(f"cleaned {path} -> {rep.output}: removed {what}")
     if failed:
         return 2
     return 1 if found else 0
@@ -271,7 +327,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--in-place", action="store_true",
                       help="replace each FILE (refuses symlinks and hard-linked files)")
     mode.add_argument("--check", action="store_true",
-                      help="only report, write nothing; exit 1 if POTCAR data is found")
+                      help="only report, write nothing; exit 1 if POTCAR data is found "
+                           "(cannot see compressed unlinked data; the rewrite removes it)")
     args = ap.parse_args(argv)
     return run(args.files, in_place=args.in_place, check=args.check)
 
