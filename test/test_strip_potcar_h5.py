@@ -329,3 +329,9 @@ def test_publish_never_overwrites(tmp_path, monkeypatch):
     target.unlink()
     sp._publish(str(tmp), str(target), replace=False)  # fallback without hard links
     assert target.read_bytes() == b"new" and not tmp.exists()
+
+
+def test_placeholder_text_is_stable():
+    """The licensed-content checker (work_in_progress#79) recognises stripped
+    files by this text. Changing it needs a matching change there."""
+    assert sp.PLACEHOLDER_HEAD == b"POTCAR data removed: VASP license, not redistributable."
