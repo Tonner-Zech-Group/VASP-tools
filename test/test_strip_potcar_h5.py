@@ -181,3 +181,151 @@ def test_run_without_h5py(vaspout, capsys):
     with patch.object(sp, "h5py", None):
         assert sp.run([str(vaspout)]) == 2
     assert "tools4vasp[h5]" in capsys.readouterr().err
+
+
+# --- cold-review findings ---------------------------------------------------
+
+LONG = FAKE_POTCAR * 20
+
+
+def _layouts():
+    chars = np.frombuffer(LONG, dtype="S1")
+    pad = (-len(LONG)) % 7
+    blocks = np.frombuffer(LONG + b" " * pad, dtype="S7")
+    rec = np.dtype([("txt", "S16"), ("n", "<i4")])
+    recs = np.array([(LONG[i:i + 16], i) for i in range(0, len(LONG), 16)], dtype=rec)
+    return {
+        "S1_chars": {"data": chars, "compression": "gzip"},
+        "uint8": {"data": np.frombuffer(LONG, dtype=np.uint8), "compression": "gzip"},
+        "S7_blocks": {"data": blocks, "compression": "gzip"},
+        "compound_field": {"data": recs, "compression": "gzip"},
+    }
+
+
+@pytest.mark.parametrize("layout", sorted(_layouts()))
+def test_potcar_found_in_any_layout(tmp_path, layout):
+    path = tmp_path / "vaspout.h5"
+    with h5py.File(path, "w") as f:
+        f.create_dataset("x", **_layouts()[layout])
+        f["kept"] = np.arange(3)
+    assert sp.scan_raw_bytes(str(path)) == []  # compressed: a byte scan sees nothing
+    assert sp.main(["--check", str(path)]) == 1
+    rep = sp.strip_file(str(path))
+    assert rep.error is None and rep.licensed == ["x"]
+    assert rep.titles == ["PAW_PBE Si 01Jan2000", "PAW_PBE H 01Jan2000"]
+    with h5py.File(rep.output) as f:
+        assert f["x"][()].startswith(sp.PLACEHOLDER_HEAD)
+        assert np.array_equal(f["kept"][()], np.arange(3))
+
+
+def test_vlen_uint8_found(tmp_path):
+    path = tmp_path / "vaspout.h5"
+    with h5py.File(path, "w") as f:
+        ds = f.create_dataset("v", (2,), dtype=h5py.vlen_dtype(np.uint8))
+        half = len(LONG) // 2
+        ds[0] = np.frombuffer(LONG[:half], dtype=np.uint8)
+        ds[1] = np.frombuffer(LONG[half:], dtype=np.uint8)
+    assert sp.strip_file(str(path), check=True).licensed == ["v"]
+
+
+def test_marker_split_between_scan_slices(tmp_path, monkeypatch):
+    path = tmp_path / "vaspout.h5"
+    with h5py.File(path, "w") as f:
+        f.create_dataset("x", data=np.frombuffer(LONG, dtype=np.uint8), compression="gzip")
+    monkeypatch.setattr(sp, "COMPARE_BYTES", 5)  # every marker crosses a slice
+    assert sp.strip_file(str(path), check=True).licensed == ["x"]
+
+
+def test_single_marker_is_not_potcar(vaspout):
+    note = b"see the line 'End of Dataset' in the POTCAR format notes"
+    with h5py.File(vaspout, "a") as f:
+        f["original/note"] = np.bytes_(note)
+    rep = sp.strip_file(str(vaspout), in_place=True)
+    assert rep.error is None and rep.licensed == ["input/potcar/content"]
+    with h5py.File(vaspout) as f:
+        assert f["original/note"][()] == note
+
+
+def test_titles_per_dataset(tmp_path):
+    path = tmp_path / "vaspout.h5"
+    si, h = (FAKE_BLOCK.replace(b"{el}", e) for e in (b"Si", b"H"))
+    with h5py.File(path, "w") as f:
+        f["a"] = np.bytes_(si)
+        f["b"] = np.bytes_(h)
+    rep = sp.strip_file(str(path))
+    assert rep.titles == ["PAW_PBE Si 01Jan2000", "PAW_PBE H 01Jan2000"]
+    with h5py.File(rep.output) as f:
+        assert b"Si" in f["a"][()] and b"PAW_PBE H" not in f["a"][()]
+        assert b"PAW_PBE H" in f["b"][()] and b"Si" not in f["b"][()]
+
+
+@pytest.mark.parametrize("in_place", [False, True])
+def test_user_block_kept(tmp_path, in_place):
+    path = tmp_path / "vaspout.h5"
+    with h5py.File(path, "w", userblock_size=512) as f:
+        f["input/potcar/content"] = np.bytes_(FAKE_POTCAR)
+    with open(path, "r+b") as fh:
+        fh.write(b"user block text")
+    rep = sp.strip_file(str(path), in_place=in_place)
+    assert rep.error is None
+    with h5py.File(rep.output) as f:
+        assert f.userblock_size == 512
+    assert Path(rep.output).read_bytes()[:15] == b"user block text"
+
+
+def test_references_refused_cleanly(vaspout):
+    with h5py.File(vaspout, "a") as f:
+        f.attrs["ref"] = f["original"].ref
+    before = vaspout.read_bytes()
+    rep = sp.strip_file(str(vaspout), in_place=True)
+    assert rep.error and "references" in rep.error and "/@ref" in rep.error
+    assert vaspout.read_bytes() == before
+    assert sp.strip_file(str(vaspout), check=True).licensed == ["input/potcar/content"]
+
+
+def test_vlen_numeric_and_large_attribute(tmp_path):
+    path = tmp_path / "vaspout.h5"
+    with h5py.File(path, "w", libver="latest") as f:
+        ds = f.create_dataset("v", (2,), dtype=h5py.vlen_dtype(np.int32))
+        ds[0], ds[1] = np.arange(3), np.arange(5)
+        f.create_group("g").attrs["big"] = np.arange(20000.0)  # dense attribute storage
+    rep = sp.strip_file(str(path))
+    assert rep.error is None
+    with h5py.File(rep.output) as f:
+        assert np.array_equal(f["v"][1], np.arange(5))
+        assert np.array_equal(f["g"].attrs["big"], np.arange(20000.0))
+
+
+def test_link_order_and_string_padding_kept(tmp_path):
+    path = tmp_path / "vaspout.h5"
+    with h5py.File(path, "w") as f:
+        g = f.create_group("g", track_order=True)
+        g["z"], g["a"] = 1, 2
+        tid = h5py.h5t.C_S1.copy()
+        tid.set_size(8)
+        tid.set_strpad(h5py.h5t.STR_NULLTERM)
+        g.attrs.create("nt", np.bytes_(b"abc"), dtype=h5py.Datatype(tid))
+    rep = sp.strip_file(str(path))
+    assert rep.error is None
+    with h5py.File(rep.output) as f:
+        assert list(f["g"]) == ["z", "a"]
+        assert f["g"].attrs.get_id("nt").get_type().get_strpad() == h5py.h5t.STR_NULLTERM
+
+
+def test_publish_never_overwrites(tmp_path, monkeypatch):
+    tmp, target = tmp_path / "tmp.h5", tmp_path / "out.h5"
+    tmp.write_bytes(b"new")
+    target.write_bytes(b"old")
+    with pytest.raises(RuntimeError, match="already exists"):
+        sp._publish(str(tmp), str(target), replace=False)
+
+    def no_links(*args):
+        raise PermissionError("no hard links here")
+
+    monkeypatch.setattr(sp.os, "link", no_links)
+    with pytest.raises(RuntimeError, match="already exists"):
+        sp._publish(str(tmp), str(target), replace=False)
+    assert target.read_bytes() == b"old"
+    target.unlink()
+    sp._publish(str(tmp), str(target), replace=False)  # fallback without hard links
+    assert target.read_bytes() == b"new" and not tmp.exists()
