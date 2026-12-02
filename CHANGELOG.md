@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### New Tools
+
+- **`strip-potcar-h5`** — Remove the licensed POTCAR data from VASP HDF5 output. VASP 6 copies the complete POTCAR of every species into `vaspout.h5` (`/input/potcar/content`), so a published dataset with raw `vaspout.h5` files redistributes licensed pseudopotentials. The tool replaces every string dataset that holds POTCAR data markers with a short note listing the potential titles in OUTCAR form, and keeps every other dataset, attribute and link bit for bit. It rewrites the file instead of deleting the dataset, because h5py `del` only unlinks it and leaves the bytes in the file; before the result is used it is compared object by object with the source and its raw bytes are scanned for POTCAR markers. `--check` only reports; `--in-place` refuses symlinks and hard-linked files, whose other names would still reach the licensed data. Checked on files from VASP 6.4.0, 6.4.2 and 6.5.1. Needs the new optional extra `tools4vasp[h5]` (h5py), which CI now installs.
+
 ## [1.4.0] - 2026-09-08
 
 ### Bug Fixes
