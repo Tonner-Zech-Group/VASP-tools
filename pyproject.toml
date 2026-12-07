@@ -12,7 +12,7 @@ dependencies = [
   'pymatgen >= 2023.5.10',
   'scipy >= 1.10.0',
 ]
-version = "1.4.0"
+version = "1.5.0"
 authors = [
   { name="Patrick Melix", email="patrick.melix@uni-leipzig.de" },
 ]
@@ -27,6 +27,9 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Chemistry",
 ]
+
+[project.optional-dependencies]
+h5 = ['h5py >= 3.0']
 
 [project.urls]
 Homepage = "https://github.com/Tonner-Zech-Group/VASP-tools"
@@ -55,6 +58,7 @@ replace_potcar_symlinks = "tools4vasp.replace_potcar_symlinks:main"
 set_vacuum = "tools4vasp.set_vacuum:main"
 split_surf_and_mol = "tools4vasp.split_surf_and_mol:main"
 split_vasp_freq = "tools4vasp.split_vasp_freq:main"
+strip-potcar-h5 = "tools4vasp.strip_potcar_h5:main"
 vasp2traj = "tools4vasp.vasp2traj:main"
 vaspcheck = "tools4vasp.vaspcheck:main"
 vasplint = "tools4vasp.vasplint:main"

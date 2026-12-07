@@ -46,6 +46,7 @@ Optional dependencies (not installed automatically):
 - [Geodesic Interpolation](https://github.com/virtualzx-nad/geodesic-interpolate) — required by `mixed_interpolate`
 - [VTST tools](http://theory.cm.utexas.edu/vtsttools/) — used alongside NEB tools
 - [VMD](https://www.ks.uiuc.edu/Research/vmd/) — required by `plot_neb_movie` and `visualize_magnetization`
+- [h5py](https://www.h5py.org/) — required by `strip-potcar-h5`; install with `pip install tools4vasp[h5]`
 
 ## Quick start
 
@@ -178,6 +179,7 @@ plotIRC --reactant_dir irc_r/ --product_dir irc_p/ \
 | `plot_neb_movie` | Create presentation images for NEB using VMD and plotNEB. | `plot_neb_movie` |
 | `replace_potcar_symlinks` | Replace POTCARs in subdirectories with symlinks. **Use with care.** | `replace_potcar_symlinks` |
 | `split_vasp_freq` | Split a VASP frequency calculation into partial jobs and recombine. | `split_vasp_freq split 20` |
+| `strip-potcar-h5` | Remove the licensed POTCAR data that VASP 6 copies into `vaspout.h5` (`/input/potcar/content`), so the file can be published. Scans every dataset, whatever its type or compression; everything else keeps byte-identical values; the output is checked byte by byte. Writes `vaspout.stripped.h5` (never over an existing file), or replaces the file with `--in-place`; `--check` only reports. Needs `tools4vasp[h5]`. | `strip-potcar-h5 --check */vaspout.h5` |
 | `vasp2traj` | Convert VASP OUTCAR or XDATCAR to an ext-xyz trajectory. | `vasp2traj traj.xyz OUTCAR` |
 | `vaspcheck` | Assert proper occupations and SCF+GO convergence using ASE. | `vaspcheck ./run` |
 | `vaspcheck-outcar` | Check SCF and ionic convergence directly from OUTCAR / OUTCAR.gz (no vasprun.xml needed). | `vaspcheck-outcar ./run` |

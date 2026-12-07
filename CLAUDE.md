@@ -169,6 +169,8 @@ that OIDC requires.
 | `numpy` | Numerical operations |
 | `scipy` | Plane fitting for surface/molecule splitting and XY-rotation |
 
+Optional extra installed in CI: `h5py` (`tools4vasp[h5]`) — required by `strip-potcar-h5`.
+
 Optional (not installed in CI):
 - `geodesic-interpolate` — required by `mixed_interpolate`
 - VMD — required by `plot_neb_movie` / `visualize_magnetization`
