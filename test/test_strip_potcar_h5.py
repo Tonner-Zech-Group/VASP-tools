@@ -335,3 +335,26 @@ def test_placeholder_text_is_stable():
     """The licensed-content checker (work_in_progress#79) recognises stripped
     files by this text. Changing it needs a matching change there."""
     assert sp.PLACEHOLDER_HEAD == b"POTCAR data removed: VASP license, not redistributable."
+
+
+@pytest.mark.parametrize("damage", ["truncated", "bad_signature"])
+def test_unreadable_file_says_whether_potcar_is_visible(tmp_path, damage):
+    path = make_vaspout(tmp_path / "vaspout.h5")
+    raw = path.read_bytes()
+    if damage == "truncated":
+        path.write_bytes(raw[: len(raw) // 2])
+        assert FAKE_POTCAR[:40] in path.read_bytes()  # POTCAR text sits in the kept half
+    else:
+        path.write_bytes(b"\0" * 8 + raw[8:])
+    for check in (True, False):
+        rep = sp.strip_file(str(path), check=check)
+        assert "not readable as HDF5" in rep.error
+        assert "its raw bytes hold POTCAR text" in rep.error
+    assert not (tmp_path / "vaspout.stripped.h5").exists()
+
+    clean = tmp_path / "clean.h5"
+    clean.write_bytes(b"\0" * 64)
+    rep = sp.strip_file(str(clean))
+    assert "no POTCAR text visible" in rep.error and "unchecked" in rep.error
+    rep = sp.strip_file(str(tmp_path / "missing.h5"))
+    assert "not readable" not in rep.error  # a missing file keeps the plain error

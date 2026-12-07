@@ -32,7 +32,9 @@ Why every file is rewritten
 
 Not supported (the file is refused, nothing is written)
     POTCAR data in attributes, and object or region references (these
-    include dimension scales). VASP writes neither.
+    include dimension scales). VASP writes neither. Files h5py cannot read
+    (truncated or corrupted): the error says whether their raw bytes show
+    POTCAR text. Such a file cannot be cleaned; regenerate it or leave it out.
 
 Usage
     strip-potcar-h5 FILE [FILE ...]               # writes FILE stem + .stripped.h5
@@ -245,6 +247,16 @@ def scan_raw_bytes(path: str) -> list[bytes]:
     return sorted(found)
 
 
+def _unreadable(path: str, exc: OSError) -> str:
+    """Error text for a file h5py cannot read: say whether POTCAR text is visible."""
+    msg = f"not readable as HDF5 ({exc}); "
+    if is_potcar(scan_raw_bytes(path)):
+        return msg + ("its raw bytes hold POTCAR text: do not publish it, "
+                      "regenerate the file or leave it out")
+    return msg + ("no POTCAR text visible in its raw bytes, but compressed data "
+                  "cannot be checked: do not publish it unchecked")
+
+
 # --- rewriting ------------------------------------------------------------
 
 def placeholder(titles: list[str]) -> bytes:
@@ -402,8 +414,13 @@ def _rewrite(path: str, tmp: str, found: Findings) -> None:
 def strip_file(path: str, in_place: bool = False, check: bool = False) -> Report:
     rep = Report(path)
     try:
-        with h5py.File(path, "r") as f:
-            found = find_licensed(f)
+        try:
+            with h5py.File(path, "r") as f:
+                found = find_licensed(f)
+        except OSError as exc:  # corrupted or truncated file
+            if not os.path.isfile(path):
+                raise
+            raise RuntimeError(_unreadable(path, exc)) from exc
         rep.titles = found.titles
         rep.licensed = list(found.datasets) + found.attributes
         if not rep.licensed and is_potcar(scan_raw_bytes(path)):
