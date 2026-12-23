@@ -2,5 +2,5 @@ ase==3.23.0
 matplotlib==3.9.2
 natsort==8.4.0
 numpy==2.0.1
-pymatgen==2024.8.9
+pymatgen==2025.10.7
 setuptools==84.1.0
