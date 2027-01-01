@@ -349,6 +349,30 @@ def _sbatch_value(text, flag):
     return None
 
 
+def _potcar_datasets_without_data(potcar):
+    """TITELs of the POTCAR datasets that have no ``local part`` section.
+
+    Every real dataset carries one ``local part`` line (the local potential)
+    before its ``End of Dataset`` line. A file that has only the title, TITEL,
+    ENMAX and end lines passes the order and cutoff checks but is a placeholder.
+    """
+    empty, titel, has_data = [], None, False
+    with open(potcar, errors="replace") as fh:
+        for line in fh:
+            stripped = line.strip()
+            if "TITEL" in line and "=" in line:
+                titel = line.split("=", 1)[1].strip()
+            elif stripped == "local part":
+                has_data = True
+            elif stripped == "End of Dataset":
+                if not has_data:
+                    empty.append(titel or "(no TITEL)")
+                titel, has_data = None, False
+    if titel is not None and not has_data:
+        empty.append(titel)
+    return empty
+
+
 def _find_job_script(path: Path):
     """The job script in a run directory, by content rather than by name."""
     for candidate in sorted(path.glob("*")):
@@ -467,6 +491,14 @@ def lint(path=".", template=None, run_type=None, expected_titels=None,
                     + "\n    ".join(wrong)))
     else:
         skipped.append("potcar: POSCAR species blocks unavailable")
+    if potcar.exists():
+        empty = _potcar_datasets_without_data(potcar)
+        if empty:
+            findings.append(_finding(
+                "potcar", "error",
+                f"POTCAR dataset(s) {', '.join(repr(t) for t in empty)} carry no "
+                "pseudopotential data (no 'local part' section): this is a "
+                "placeholder or a truncated file, and VASP cannot run with it"))
 
     # ── basis set: is the cutoff high enough for these potentials? ──────────
     if potcar.exists() and "ENCUT" in tags:

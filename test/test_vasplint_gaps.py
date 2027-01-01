@@ -1,0 +1,79 @@
+"""vasplint gaps found in review: each test breaks a clean directory in one way.
+
+The fixtures are self-contained (no POTCAR content: the stand-in datasets carry
+only the section lines the checks look at).
+"""
+from tools4vasp.vasplint import lint
+
+POSCAR = """\
+Si H
+ 1.0
+    10.0 0.0 0.0
+    0.0 10.0 0.0
+    0.0 0.0 10.0
+ Si  H
+  1   1
+Direct
+  0.0 0.0 0.0
+  0.1 0.0 0.0
+"""
+INCAR = "System = test\nENCUT = 400\nIBRION = -1\nNSW = 0\n"
+KPOINTS = "auto\n0\nGamma\n2 2 1\n0 0 0\n"
+JOB = """\
+#!/bin/bash
+#SBATCH --job-name=test-run
+#SBATCH --output=slurm-test-run-%j.out
+#SBATCH --mail-user={mail}
+#SBATCH --licenses=horse
+srun vasp_std
+"""
+DATASET = """\
+ PAW_PBE {el} 01Jan2000
+   TITEL  = PAW_PBE {el} 01Jan2000
+   ENMAX  =  250.000
+{data}End of Dataset
+"""
+GOOD_JOB = JOB.format(mail="someone@uni-leipzig.de")
+
+
+def _run_dir(tmp_path, incar=INCAR, job=GOOD_JOB, data=" local part\n"):
+    d = tmp_path / "run"
+    d.mkdir()
+    (d / "INCAR").write_text(incar)
+    (d / "POSCAR").write_text(POSCAR)
+    (d / "POTCAR").write_text("".join(DATASET.format(el=el, data=data)
+                                      for el in ("Si", "H")))
+    (d / "KPOINTS").write_text(KPOINTS)
+    if job is not None:
+        (d / "vasp.run").write_text(job)
+    return d
+
+
+def _errors(result, check):
+    return [f for f in result["findings"]
+            if f["level"] == "error" and f["check"] == check]
+
+
+def test_baseline_is_clean(tmp_path):
+    result = lint(_run_dir(tmp_path))
+    assert result["findings"] == [], result["findings"]
+
+
+# -- POTCAR without pseudopotential data ------------------------------------
+
+def test_placeholder_potcar_is_an_error(tmp_path):
+    result = lint(_run_dir(tmp_path, data=""))
+    errors = _errors(result, "potcar")
+    assert len(errors) == 1, result["findings"]
+    assert "PAW_PBE Si 01Jan2000" in errors[0]["message"]
+    assert "PAW_PBE H 01Jan2000" in errors[0]["message"]
+
+
+def test_one_empty_dataset_is_named(tmp_path):
+    d = _run_dir(tmp_path)
+    (d / "POTCAR").write_text(DATASET.format(el="Si", data=" local part\n")
+                              + DATASET.format(el="H", data=""))
+    errors = _errors(lint(d), "potcar")
+    assert len(errors) == 1
+    assert "H 01Jan2000" in errors[0]["message"]
+    assert "Si 01Jan2000" not in errors[0]["message"]
