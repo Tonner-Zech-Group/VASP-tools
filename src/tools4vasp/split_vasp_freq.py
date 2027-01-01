@@ -28,6 +28,7 @@ from __future__ import annotations
 import glob
 import os
 from math import ceil
+from pathlib import Path
 
 import numpy as np
 from ase import io
@@ -35,6 +36,8 @@ from ase.constraints import FixAtoms
 from ase.geometry import find_mic
 from ase.vibrations import Vibrations
 from ase.vibrations.data import VibrationsData
+
+from tools4vasp.vaspsetup import parse_incar
 
 
 def log(msg, verbose=True):
@@ -127,18 +130,14 @@ def get_nfree_delta(incar_path, verbose=True) -> int:
     Read the NFREE parameter from an INCAR file.
     """
     assert os.path.isfile(incar_path), "INCAR file does not exist!"
-    n_displacements = delta = None
-    with open(incar_path, 'r') as f:
-        # get n_displacements from INCAR
-        for line in f:
-            if "nfree" in line.lower():
-                n_displacements = int(line.split('=')[1].strip()[0])
-                if n_displacements not in [2, 4]:
-                    raise ValueError("NFREE must be 2 or 4, only those are supported by ASE!")
-            elif "potim" in line.lower():
-                delta = float(line.split('=')[1].split('#')[0].strip())
-            if n_displacements and delta:
-                break
+    # parse_incar() skips comments, so the provenance and reason lines that
+    # vaspsetup.render_incar() writes for an NFREE/POTIM override are not read
+    # as assignments.
+    tags = parse_incar(Path(incar_path))
+    n_displacements = int(tags["NFREE"]) if tags.get("NFREE") else None
+    if n_displacements is not None and n_displacements not in [2, 4]:
+        raise ValueError("NFREE must be 2 or 4, only those are supported by ASE!")
+    delta = float(tags["POTIM"]) if tags.get("POTIM") else None
     if n_displacements == 2:
         log("Central Differences (NFREE=2) detected.", verbose=verbose)
     elif n_displacements == 4:
