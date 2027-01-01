@@ -239,7 +239,7 @@ def plot_fe(combined, filename, lw=2, show=False) -> None:
     _fig, ax1 = plt.subplots()
     plt.xlabel('Step #')
     color = 'black'
-    ax1.set_ylabel(r'$\Delta E$ [eV]', color=color)
+    ax1.set_ylabel(r'$E$ [eV]', color=color)
     ax1.plot(xAxis, combined['energy'], color=color, ls='-', lw=lw)
     color = 'grey'
     ax2 = ax1.twinx()
