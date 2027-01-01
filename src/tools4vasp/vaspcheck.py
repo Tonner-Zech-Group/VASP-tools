@@ -15,6 +15,13 @@ from ase import io
 from ase.calculators.vasp.vasp import Vasp
 
 from tools4vasp._fileutils import iter_lines_reversed
+from tools4vasp.outcar_convergence import _read_outcar_text, check_outcar
+
+# OUTCAR parameter block, e.g.:
+#   NSW    =   5000    number of steps for IOM
+#   IBRION =      3    ionic relax: 0-MD 1-quasi-New 2-CG
+_NSW_RE = re.compile(r"^\s*NSW\s*=\s*(-?\d+)", re.MULTILINE)
+_IBRION_RE = re.compile(r"^\s*IBRION\s*=\s*(-?\d+)", re.MULTILINE)
 
 # OUTCAR final-energy block, e.g.:
 #   free  energy   TOTEN  =       -68.41063650 eV
@@ -190,7 +197,44 @@ def check_vasp_electronic_entropy(path, calc, limit=0.001) -> str | None:
         if not abs(entropy_per_atom) < limit:
             return f"Entropy per atom is {entropy_per_atom}eV"
     return
-        
+
+
+def check_vasp_convergence(path) -> str | None:
+    """Check SCF convergence of every ionic step and, for relaxations, ionic convergence.
+
+    Uses outcar_convergence.check_outcar(). ASE's Vasp.read_convergence()
+    stops at the first "aborting loop" line (first ionic step only) and checks
+    ionic convergence only when IBRION/NSW were read from an INCAR, which
+    Vasp(directory=...) does not do.
+
+    Ionic convergence is required only for IBRION = 1, 2 or 3 with NSW > 0,
+    the same condition ASE uses; single points, MD and frequency runs never
+    print the ionic convergence message.
+
+    Input Parameters
+    ----------------
+    path : str
+        Path to VASP files
+
+    Returns
+    -------
+    None if everything is good or a string with a message if a problem occurs.
+    """
+    result = check_outcar(path)
+    if result['n_steps'] == 0:
+        return "No ionic steps found in OUTCAR (truncated or empty?)"
+    problems = []
+    if result['n_scf_failed']:
+        failed = [i + 1 for i, ok in enumerate(result['scf_converged']) if not ok]
+        problems.append(f"SCF did not converge in ionic step(s) {failed}")
+    text = _read_outcar_text(result['outcar_path'])
+    nsw = _NSW_RE.search(text)
+    ibrion = _IBRION_RE.search(text)
+    is_relaxation = (nsw is not None and ibrion is not None
+                     and int(nsw.group(1)) > 0 and int(ibrion.group(1)) in (1, 2, 3))
+    if is_relaxation and not result['ionic_converged']:
+        problems.append("Ionic relaxation did not converge")
+    return "; ".join(problems) or None
 
 
 
@@ -204,10 +248,11 @@ def run(path):
         return
     print("Seems like there are no bad occupations (only last step).")
 
-    if not calc.read_convergence():
-        print("Either SCF or GO did not converge!")
+    ret = check_vasp_convergence(path)
+    if ret:
+        print(ret)
     else:
-        print("No convergence issues found (only last step).")
+        print("No convergence issues found (SCF of every ionic step, ionic if relaxation).")
     return
 
 

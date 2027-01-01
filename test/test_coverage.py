@@ -187,9 +187,9 @@ def test_vaspcheck_main_runs(tmp_path):
     """main() must complete without exception when calc reports no problems."""
     from tools4vasp import vaspcheck
     mock_calc = _make_mock_calc(occ_val=2.0)
-    mock_calc.read_convergence.return_value = True
     with patch("tools4vasp.vaspcheck.Vasp", return_value=mock_calc), \
-         patch("tools4vasp.vaspcheck.check_vasp_electronic_entropy", return_value=None):
+         patch("tools4vasp.vaspcheck.check_vasp_electronic_entropy", return_value=None), \
+         patch("tools4vasp.vaspcheck.check_vasp_convergence", return_value=None):
         vaspcheck.run(str(tmp_path))
 
 
@@ -197,9 +197,10 @@ def test_vaspcheck_main_convergence_failed(tmp_path):
     """main() must print a message when convergence check fails."""
     from tools4vasp import vaspcheck
     mock_calc = _make_mock_calc(occ_val=2.0)
-    mock_calc.read_convergence.return_value = False
     with patch("tools4vasp.vaspcheck.Vasp", return_value=mock_calc), \
          patch("tools4vasp.vaspcheck.check_vasp_electronic_entropy", return_value=None), \
+         patch("tools4vasp.vaspcheck.check_vasp_convergence",
+               return_value="Ionic relaxation did not converge"), \
          patch("builtins.print") as mock_print:
         vaspcheck.run(str(tmp_path))
     printed = " ".join(str(c) for c in mock_print.call_args_list)
