@@ -742,22 +742,16 @@ def patch_runscript(template, out_path, replacements=None,
     matches or several mean the template is not the one the caller thinks it is,
     so nothing is written.
 
-    ``require`` names SLURM flags that must appear as *active* directives.
-    Matching is anchored to ``^#SBATCH``: these templates carry commented-out
-    blocks for other machines, and a substring test would happily accept
+    ``require`` names SLURM flags that must appear as *active* directives in the
+    patched result, so a replacement can supply one. Matching is anchored to
+    ``^#SBATCH``: these templates carry commented-out blocks for other
+    machines, and a substring test would happily accept
     ``##SBATCH --licenses="SCRATCH"`` from a foreign block.
     """
     template = Path(template)
     if not template.is_file():
         raise VaspSetupError(f"job script template not found: {template}")
     text = template.read_text(errors="replace")
-
-    for flag in require or ():
-        pattern = re.compile(rf"^#SBATCH\s+{re.escape(flag)}")
-        if not any(pattern.match(ln.strip()) for ln in text.splitlines()):
-            raise VaspSetupError(
-                f"job script template {template} has no active "
-                f"'#SBATCH {flag}' line")
 
     replacements = dict(replacements or {})
     counts = {prefix: 0 for prefix in replacements}
@@ -775,6 +769,15 @@ def patch_runscript(template, out_path, replacements=None,
         raise VaspSetupError(
             f"job script surgery on {template} matched the wrong number of "
             f"lines: {wrong} (each prefix must match exactly once)")
+
+    # Checked on the patched result, not on the template: a replacement may
+    # activate a required directive or remove one.
+    for flag in require or ():
+        pattern = re.compile(rf"^#SBATCH\s+{re.escape(flag)}")
+        if not any(pattern.match(ln.strip()) for ln in out):
+            raise VaspSetupError(
+                f"job script patched from {template} has no active "
+                f"'#SBATCH {flag}' line")
 
     dest = Path(out_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
