@@ -645,7 +645,15 @@ def lint(path=".", template=None, run_type=None, expected_titels=None,
 
     # ── job script ──────────────────────────────────────────────────────────
     script = _find_job_script(path)
-    if script is None:
+    if script is None and require:
+        # The caller asked for site directives (--site, --require); a skip in a
+        # passing report would say they were checked when they were not.
+        findings.append(_finding(
+            "job_script", "error",
+            "no job script (no file containing #SBATCH directives) in this "
+            f"directory, so the required directive(s) {', '.join(require)} "
+            "could not be checked"))
+    elif script is None:
         skipped.append("job_script: no file containing #SBATCH directives found")
     else:
         text = script.read_text(errors="replace")

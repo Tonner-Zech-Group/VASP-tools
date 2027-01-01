@@ -91,3 +91,18 @@ def test_change_me_mail_address_is_an_error(tmp_path):
 def test_commented_out_change_me_is_ignored(tmp_path):
     job = GOOD_JOB.replace("srun", "##SBATCH -A CHANGE-ME #project\nsrun")
     assert _errors(lint(_run_dir(tmp_path, job=job)), "job_script") == []
+
+
+# -- no job script although site directives were required -------------------
+
+def test_missing_job_script_with_site_rules_is_an_error(tmp_path):
+    result = lint(_run_dir(tmp_path, job=None), require=("--licenses=",))
+    errors = _errors(result, "job_script")
+    assert len(errors) == 1, result["findings"]
+    assert "--licenses=" in errors[0]["message"]
+
+
+def test_missing_job_script_without_site_rules_stays_a_skip(tmp_path):
+    result = lint(_run_dir(tmp_path, job=None))
+    assert result["findings"] == [], result["findings"]
+    assert any(note.startswith("job_script:") for note in result["skipped"])
