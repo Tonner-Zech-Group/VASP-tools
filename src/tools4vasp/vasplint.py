@@ -130,13 +130,18 @@ def infer_run_type(tags: dict) -> str:
     """
     if tags.get("INTERACTIVE", "").upper().startswith(".T"):
         return "interactive"
+    ibrion = tags.get("IBRION", "").strip()
+    nsw = tags.get("NSW", "0").strip()
+    # An explicit IBRION = -1 or NSW = 0 makes no ionic step, so a band or dimer
+    # search cannot be meant: IMAGES or ICHAIN next to it are left-over
+    # transition-state tags, which check_run_type() reports for a single point.
+    if ibrion == "-1" or tags.get("NSW", "").strip() == "0":
+        return "single_point"
     if "IMAGES" in tags:
         return "neb"
     if tags.get("ICHAIN", "").strip() == "2":
         return "dimer"
-    ibrion = tags.get("IBRION", "").strip()
-    nsw = tags.get("NSW", "0").strip()
-    if ibrion == "-1" or nsw in ("0", ""):
+    if nsw in ("0", ""):
         return "single_point"
     return "relax"
 

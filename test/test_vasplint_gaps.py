@@ -106,3 +106,37 @@ def test_missing_job_script_without_site_rules_stays_a_skip(tmp_path):
     result = lint(_run_dir(tmp_path, job=None))
     assert result["findings"] == [], result["findings"]
     assert any(note.startswith("job_script:") for note in result["skipped"])
+
+
+# -- transition-state tags in a single-point INCAR --------------------------
+
+def test_images_in_a_single_point_incar_is_refused(tmp_path):
+    result = lint(_run_dir(tmp_path, incar=INCAR + "IMAGES = 5\n"))
+    assert result["run_type"] == "single_point"
+    errors = _errors(result, "run_type")
+    assert len(errors) == 1, result["findings"]
+    assert "IMAGES = 5" in errors[0]["message"]
+    assert _errors(result, "neb") == []
+
+
+def test_images_refused_even_with_image_directories(tmp_path):
+    d = _run_dir(tmp_path, incar=INCAR + "IMAGES = 1\n")
+    for name in ("00", "01", "02"):
+        (d / name).mkdir()
+        (d / name / "POSCAR").write_text(POSCAR)
+    result = lint(d)
+    assert result["errors"] == 1
+    assert "IMAGES = 1" in _errors(result, "run_type")[0]["message"]
+
+
+def test_ichain_dimer_in_a_single_point_incar_is_refused(tmp_path):
+    result = lint(_run_dir(tmp_path, incar=INCAR + "ICHAIN = 2\n"))
+    assert result["run_type"] == "single_point"
+    assert "ICHAIN = 2" in _errors(result, "run_type")[0]["message"]
+
+
+def test_a_real_band_is_still_a_band():
+    from tools4vasp.vasplint import infer_run_type
+    assert infer_run_type({"IMAGES": "5", "IBRION": "3", "NSW": "200"}) == "neb"
+    assert infer_run_type({"IMAGES": "5"}) == "neb"
+    assert infer_run_type({"ICHAIN": "2", "IBRION": "3", "NSW": "100"}) == "dimer"
