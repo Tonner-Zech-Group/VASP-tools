@@ -21,13 +21,18 @@ def main():
     vibs = calc.get_vibrations()
     vibs.write_jmol()
 
-    energies = vibs.get_energies()
-    nVibs = len(energies)
+    # get_energies() is in eV; get_frequencies() is the same in cm-1. An
+    # imaginary mode comes back as a purely imaginary number.
+    frequencies = vibs.get_frequencies()
+    nVibs = len(frequencies)
     for i in range(nVibs):
         with open(f"vib-{i + 1:03d}.xyz", "w") as f:
             for frame in vibs.iter_animated_mode(i):
                 frame.write(f, format="extxyz")
-        print(f"Frequency #{i + 1:03d}: {energies[i]:10.6f} cm-1")
+        freq = complex(frequencies[i])
+        value = (f"{freq.imag:10.2f}i" if abs(freq.imag) > abs(freq.real)
+                 else f"{freq.real:10.2f} ")
+        print(f"Frequency #{i + 1:03d}: {value} cm-1")
 
 
 if __name__ == "__main__":
