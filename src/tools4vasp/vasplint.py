@@ -661,6 +661,17 @@ def lint(path=".", template=None, run_type=None, expected_titels=None,
                 findings.append(_finding(
                     "job_script", "error",
                     f"{script.name} has no active '#SBATCH {flag}' line ({reason})"))
+        # The job script template ships CHANGE-ME as the value to fill in
+        # (mail address, project account); left as is, the directive is present
+        # but does nothing useful.
+        for line in text.splitlines():
+            stripped = line.strip()
+            if (stripped.startswith("#SBATCH")
+                    and "CHANGE-ME" in stripped[len("#SBATCH"):].split("#")[0].upper()):
+                findings.append(_finding(
+                    "job_script", "error",
+                    f"{script.name} still carries the template placeholder "
+                    f"CHANGE-ME: '{stripped}'"))
         ntasks = _sbatch_value(text, "--ntasks-per-node=")
         nodes = _sbatch_value(text, "--nodes=") or "1"
         ncore, kpar = tags.get("NCORE", "1").strip(), tags.get("KPAR", "1").strip()

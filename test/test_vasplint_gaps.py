@@ -77,3 +77,17 @@ def test_one_empty_dataset_is_named(tmp_path):
     assert len(errors) == 1
     assert "H 01Jan2000" in errors[0]["message"]
     assert "Si 01Jan2000" not in errors[0]["message"]
+
+
+# -- template placeholder left in the job script ----------------------------
+
+def test_change_me_mail_address_is_an_error(tmp_path):
+    result = lint(_run_dir(tmp_path, job=JOB.format(mail="CHANGE-ME@example.org")))
+    errors = _errors(result, "job_script")
+    assert len(errors) == 1, result["findings"]
+    assert "CHANGE-ME@example.org" in errors[0]["message"]
+
+
+def test_commented_out_change_me_is_ignored(tmp_path):
+    job = GOOD_JOB.replace("srun", "##SBATCH -A CHANGE-ME #project\nsrun")
+    assert _errors(lint(_run_dir(tmp_path, job=job)), "job_script") == []
