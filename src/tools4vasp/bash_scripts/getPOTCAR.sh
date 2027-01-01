@@ -117,20 +117,23 @@ else
     exit 1
 fi
 
-# Definition of recommended default options
-declare -A element_group=(
-    [H]="" [He]="" [Be]="" [B]="" [C]="" [N]="" [O]="" [F]="" [Ne]="" [Mg]="" [Al]="" [Si]="" [P]="" [S]="" [Cl]="" [Ar]="" [Fe]="" [Co]="" [Ni]="" [Cu]="" [Zn]="" [As]="" [Se]="" [Br]="" [Kr]=""
-    [Pd]="" [Ag]="" [Cd]="" [Sb]="" [Te]="" [I]="" [Xe]="" [La]="" [Ce]="" [Re]="" [Os]="" [Ir]="" [Pt]="" [Au]="" [Hg]="" [At]="" [Rn]="" [Ac]="" [Th]="" [Pa]="" [U]="" [Np]="" [Pu]="" [Am]="" [Cm]="" [Cf]=""
-    [Li]="_sv" [K]="_sv" [Ca]="_sv" [Sc]="_sv" [Ti]="_sv" [V]="_sv" [Rb]="_sv" [Sr]="_sv" [Y]="_sv" [Zr]="_sv" [Nb]="_sv" [Mo]="_sv" [Cs]="_sv" [Ba]="_sv" [W]="_sv" [Fr]="_sv" [Ra]="_sv"
-    [Na]="_pv" [Cr]="_pv" [Mn]="_pv" [Tc]="_pv" [Ru]="_pv" [Rh]="_pv" [Hf]="_pv" [Ta]="_pv"
-    [Ga]="_d" [Ge]="_d" [In]="_d" [Sn]="_d" [Tl]="_d" [Pb]="_d" [Bi]="_d" [Po]="_d"
-    [Eu]="_2" [Yb]="_2"
-    [Pr]="_3" [Nd]="_3" [Pm]="_3" [Sm]="_3" [Gd]="_3" [Tb]="_3" [Dy]="_3" [Ho]="_3" [Er]="_3" [Tm]="_3" [Lu]="_3"
-)
+# Definition of recommended default options. A case statement rather than an
+# associative array: those need bash 4, and macOS ships bash 3.2.
+function recommended_extension
+{
+    case "$1" in
+        Li|K|Ca|Sc|Ti|V|Rb|Sr|Y|Zr|Nb|Mo|Cs|Ba|W|Fr|Ra) echo "_sv" ;;
+        Na|Cr|Mn|Tc|Ru|Rh|Hf|Ta) echo "_pv" ;;
+        Ga|Ge|In|Sn|Tl|Pb|Bi|Po) echo "_d" ;;
+        Eu|Yb) echo "_2" ;;
+        Pr|Nd|Pm|Sm|Gd|Tb|Dy|Ho|Er|Tm|Lu) echo "_3" ;;
+        *) echo "" ;;  # H He Be B C N O F Ne Mg Al Si P S Cl Ar Fe Co Ni Cu Zn As Se Br Kr Pd Ag Cd Sb Te I Xe La Ce Re Os Ir Pt Au Hg At Rn Ac Th Pa U Np Pu Am Cm Cf
+    esac
+}
 
 # Sanity checks for -r mode: recommended defaults are PBE-specific
 if [ "$decision" == "1" ]; then
-    potdir_lower="${POTDIR,,}"
+    potdir_lower=$(printf '%s' "$POTDIR" | tr '[:upper:]' '[:lower:]')
     if [[ "$potdir_lower" != *"pbe"* ]]; then
         printf "\n\e[38;5;9;4m* Warning:\e[0m The recommended defaults (-r) are for the PBE functional, but VASP_PP_PATH does not appear to contain PBE potentials.\n\n"
     fi
@@ -155,7 +158,7 @@ if [ -f POSCAR ]; then # Check if POSCAR exists
     for element in $ATOMS
     do
         if [ "$decision" == "1" ]; then # Check if recommended default potentials should be used
-            extension="${element_group[$element]}" # Assign extension for each element
+            extension=$(recommended_extension "$element") # Assign extension for each element
         fi
         if [ ! -d "$POTDIR$element$extension" ]; then # Check if element with extension actually exists 
             printf "\n\e[38;5;1m* Error: %s does not exist.\e[0m \n\n" "$(printf '%q' "$POTDIR$element$extension")"
