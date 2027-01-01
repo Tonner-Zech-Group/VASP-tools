@@ -869,11 +869,19 @@ def continuation_dir(src_dir, dest_dir, incar_overrides=None, run_type=None,
     # overrides just applied, so it never matches the recorded one and every
     # valid continuation is reported as "the template has changed".
     rel_src = os.path.relpath(src.resolve(), dest.resolve())
+    # Directories this call creates, deepest first, so a refused render can
+    # take them away again instead of leaving an empty run directory behind.
+    made = [p for p in (dest, *dest.parents) if not p.exists()]
     dest.mkdir(parents=True, exist_ok=True)
-    render_incar(src_incar, dest / "INCAR", overrides=incar_overrides,
-                 run_type=run_type,
-                 template_name=os.path.join(rel_src, "INCAR"),
-                 extra_comment=f"continuation of {rel_src}")
+    try:
+        render_incar(src_incar, dest / "INCAR", overrides=incar_overrides,
+                     run_type=run_type,
+                     template_name=os.path.join(rel_src, "INCAR"),
+                     extra_comment=f"continuation of {rel_src}")
+    except VaspSetupError:
+        for directory in made:
+            directory.rmdir()
+        raise
 
     created = []
     for target, link in links:
