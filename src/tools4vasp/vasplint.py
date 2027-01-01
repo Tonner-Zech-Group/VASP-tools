@@ -130,13 +130,18 @@ def infer_run_type(tags: dict) -> str:
     """
     if tags.get("INTERACTIVE", "").upper().startswith(".T"):
         return "interactive"
+    ibrion = tags.get("IBRION", "").strip()
+    nsw = tags.get("NSW", "0").strip()
+    # An explicit IBRION = -1 or NSW = 0 makes no ionic step, so a band or dimer
+    # search cannot be meant: IMAGES or ICHAIN next to it are left-over
+    # transition-state tags, which check_run_type() reports for a single point.
+    if ibrion == "-1" or tags.get("NSW", "").strip() == "0":
+        return "single_point"
     if "IMAGES" in tags:
         return "neb"
     if tags.get("ICHAIN", "").strip() == "2":
         return "dimer"
-    ibrion = tags.get("IBRION", "").strip()
-    nsw = tags.get("NSW", "0").strip()
-    if ibrion == "-1" or nsw in ("0", ""):
+    if nsw in ("0", ""):
         return "single_point"
     return "relax"
 
@@ -349,6 +354,30 @@ def _sbatch_value(text, flag):
     return None
 
 
+def _potcar_datasets_without_data(potcar):
+    """TITELs of the POTCAR datasets that have no ``local part`` section.
+
+    Every real dataset carries one ``local part`` line (the local potential)
+    before its ``End of Dataset`` line. A file that has only the title, TITEL,
+    ENMAX and end lines passes the order and cutoff checks but is a placeholder.
+    """
+    empty, titel, has_data = [], None, False
+    with open(potcar, errors="replace") as fh:
+        for line in fh:
+            stripped = line.strip()
+            if "TITEL" in line and "=" in line:
+                titel = line.split("=", 1)[1].strip()
+            elif stripped == "local part":
+                has_data = True
+            elif stripped == "End of Dataset":
+                if not has_data:
+                    empty.append(titel or "(no TITEL)")
+                titel, has_data = None, False
+    if titel is not None and not has_data:
+        empty.append(titel)
+    return empty
+
+
 def _find_job_script(path: Path):
     """The job script in a run directory, by content rather than by name."""
     for candidate in sorted(path.glob("*")):
@@ -467,6 +496,14 @@ def lint(path=".", template=None, run_type=None, expected_titels=None,
                     + "\n    ".join(wrong)))
     else:
         skipped.append("potcar: POSCAR species blocks unavailable")
+    if potcar.exists():
+        empty = _potcar_datasets_without_data(potcar)
+        if empty:
+            findings.append(_finding(
+                "potcar", "error",
+                f"POTCAR dataset(s) {', '.join(repr(t) for t in empty)} carry no "
+                "pseudopotential data (no 'local part' section): this is a "
+                "placeholder or a truncated file, and VASP cannot run with it"))
 
     # ── basis set: is the cutoff high enough for these potentials? ──────────
     if potcar.exists() and "ENCUT" in tags:
@@ -613,7 +650,15 @@ def lint(path=".", template=None, run_type=None, expected_titels=None,
 
     # ── job script ──────────────────────────────────────────────────────────
     script = _find_job_script(path)
-    if script is None:
+    if script is None and require:
+        # The caller asked for site directives (--site, --require); a skip in a
+        # passing report would say they were checked when they were not.
+        findings.append(_finding(
+            "job_script", "error",
+            "no job script (no file containing #SBATCH directives) in this "
+            f"directory, so the required directive(s) {', '.join(require)} "
+            "could not be checked"))
+    elif script is None:
         skipped.append("job_script: no file containing #SBATCH directives found")
     else:
         text = script.read_text(errors="replace")
@@ -629,6 +674,17 @@ def lint(path=".", template=None, run_type=None, expected_titels=None,
                 findings.append(_finding(
                     "job_script", "error",
                     f"{script.name} has no active '#SBATCH {flag}' line ({reason})"))
+        # The job script template ships CHANGE-ME as the value to fill in
+        # (mail address, project account); left as is, the directive is present
+        # but does nothing useful.
+        for line in text.splitlines():
+            stripped = line.strip()
+            if (stripped.startswith("#SBATCH")
+                    and "CHANGE-ME" in stripped[len("#SBATCH"):].split("#")[0].upper()):
+                findings.append(_finding(
+                    "job_script", "error",
+                    f"{script.name} still carries the template placeholder "
+                    f"CHANGE-ME: '{stripped}'"))
         ntasks = _sbatch_value(text, "--ntasks-per-node=")
         nodes = _sbatch_value(text, "--nodes=") or "1"
         ncore, kpar = tags.get("NCORE", "1").strip(), tags.get("KPAR", "1").strip()

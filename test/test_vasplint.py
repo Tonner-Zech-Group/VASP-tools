@@ -79,6 +79,7 @@ POTCAR_BLOCK = """\
    4.00000000000000000
  parameters from PSCTR are:
    TITEL  = PAW_PBE {el} {date}
+ local part
 End of Dataset
 """
 _DATE = {"Si": "05Jan2001", "H": "15Jun2001", "O": "08Apr2002"}
@@ -567,7 +568,7 @@ SUFFIXED_TITELS = ("PAW_PBE K_pv 17Jan2003", "PAW_PBE Ti_sv 07Sep2000")
 def _potcar_titels(path, titels):
     path.write_text("".join(
         f" {t}\n   4.0\n parameters from PSCTR are:\n   TITEL  = {t}\n"
-        "End of Dataset\n" for t in titels))
+        " local part\nEnd of Dataset\n" for t in titels))
     return path
 
 
@@ -762,7 +763,8 @@ def _potcar_enmax(path, entries):
     """A POTCAR carrying explicit TITEL/ENMAX pairs."""
     path.write_text("".join(
         f" {titel}\n   ENMAX  =  {enmax:.3f}; ENMIN  =  {enmax * 0.75:.3f} eV\n"
-        f"   TITEL  = {titel}\nEnd of Dataset\n" for titel, enmax in entries))
+        f"   TITEL  = {titel}\n local part\nEnd of Dataset\n"
+        for titel, enmax in entries))
     return path
 
 
