@@ -705,6 +705,8 @@ def write_interactive_stdin(atoms_list, path):
     # rejected, and a truncated stdin file is not detectably broken: it is a
     # valid file with too few structures, so the run starts and quietly does
     # less than it was asked to.
+    import numpy as np
+
     reference = atoms_list[0]
     for k, atoms in enumerate(atoms_list[1:], start=2):
         if len(atoms) != len(reference):
@@ -712,6 +714,19 @@ def write_interactive_stdin(atoms_list, path):
                 f"structure {k} has {len(atoms)} atoms, expected "
                 f"{len(reference)}; interactive mode requires a constant "
                 "atom count")
+        # VASP takes the species and the lattice from the POSCAR and reads only
+        # fractional positions here, so a reordered structure puts atoms on the
+        # wrong elements and a different cell scales every position.
+        if atoms.get_chemical_symbols() != reference.get_chemical_symbols():
+            raise VaspSetupError(
+                f"structure {k} lists its atoms in a different species order "
+                "than structure 1; interactive mode takes the species from the "
+                "POSCAR")
+        if not np.allclose(atoms.cell[:], reference.cell[:], rtol=0.0, atol=1e-6):
+            raise VaspSetupError(
+                f"structure {k} has a different cell than structure 1; "
+                "interactive mode keeps the POSCAR lattice and reads fractional "
+                "coordinates, so every position would be scaled")
     with open(path, "w") as fh:
         for atoms in atoms_list[1:]:
             fh.writelines(
